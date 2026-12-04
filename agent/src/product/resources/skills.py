@@ -81,8 +81,14 @@ class SkillsLoader:
         "crypto", "flow", "tool", "other",
     ]
 
-    def get_descriptions(self) -> str:
+    def get_descriptions(self, max_description_chars: Optional[int] = None) -> str:
         """Return skills grouped by category for the system prompt.
+
+        Args:
+            max_description_chars: Optional maximum character length for each skill's
+                display description. When set, whitespace is normalized and longer
+                descriptions are truncated at a word boundary with an ellipsis while
+                keeping every skill name and full ``load_skill`` documentation intact.
 
         Returns:
             Grouped skill list with category headers, or a marker when no skills are loaded.
@@ -101,7 +107,14 @@ class SkillsLoader:
         for cat in ordered_cats:
             lines.append(f"\n### {cat}")
             for skill in groups[cat]:
-                lines.append(f"  - {skill.name}: {skill.description}")
+                description = skill.description
+                if max_description_chars is not None and max_description_chars > 0:
+                    hint = " ".join((description or "").split())
+                    if len(hint) > max_description_chars:
+                        truncated = hint[:max_description_chars].rsplit(" ", 1)[0]
+                        hint = (truncated if truncated else hint[:max_description_chars]) + "…"
+                    description = hint
+                lines.append(f"  - {skill.name}: {description}")
         return "\n".join(lines)
 
     def get_content(self, name: str) -> str:

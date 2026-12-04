@@ -50,6 +50,7 @@ from src.providers.chat import ChatLLM
 from src.providers.response import ProviderStreamError, reported_model_source
 from src.providers.session_context import bind_llm_session_id, reset_llm_session_id
 from src.session.compaction import ContextCompactor
+from src.session.context_budget import resolve_window
 from src.session.request import SessionRequest
 from src.tools.background_tools import get_background_manager
 from src.tools.redaction import redact_text
@@ -374,9 +375,17 @@ class AgentRuntime:
             restored_state=(trace.identity_state if self._local_thread_path is None else None),
         )
 
+        cfg = get_env_config()
+        resolved_window, _ = resolve_window(
+            self._llm_runtime.provider,
+            str(self._llm_runtime.configured_model or cfg.llm.langchain_model_name or ""),
+            env_window=cfg.agent_tuning.vibe_trading_context_window,
+            learned_window=self._context_compactor.learned_context_window,
+        )
         context = ContextBuilder(self.registry, self.memory,
                                   persistent_memory=self._persistent_memory,
-                                  instruction_launch_dir=self.instruction_launch_dir)
+                                  instruction_launch_dir=self.instruction_launch_dir,
+                                  context_window=resolved_window)
         goal_context, active_goal_id = get_current_goal_context(session_id) if session_id else ("", None)
         llm_user_message = user_message
         if goal_context:

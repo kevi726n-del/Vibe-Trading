@@ -153,3 +153,77 @@ def test_loops_do_not_share_schema_state_when_given_the_same_wrapper():
     assert len(request_definitions(first.registry)) == 2
     assert len(request_definitions(second.registry)) == 1
     assert len(request_definitions(shared)) == 1
+
+
+def test_small_context_window_bounds_deferred_skill_descriptions_only():
+    from src.product.resources.skills import Skill, SkillsLoader
+    from src.product.tool_loading import loading_policy
+
+    long_desc = (
+        "Comprehensive institutional workflow for multi-factor equity screening, "
+        "portfolio construction, risk attribution, and benchmark-relative diagnostics."
+    )
+    loader = SkillsLoader.__new__(SkillsLoader)
+    loader.skills_dir = None
+    loader._user_skills_dir = None
+    loader.skills = [
+        Skill(
+            name="factor-alpha",
+            description=long_desc,
+            category="analysis",
+            body="# Factor Alpha\nFull skill documentation remains intact.",
+        ),
+    ]
+    limit = loading_policy()["catalog_description_chars"]
+    source = registry()
+    deferred = DeferredToolRegistry(source)
+
+    small_deferred = ContextBuilder(
+        deferred, WorkspaceMemory(), skills_loader=loader, context_window=16_384,
+    ).build_system_prompt()
+    large_deferred = ContextBuilder(
+        deferred, WorkspaceMemory(), skills_loader=loader, context_window=128_000,
+    ).build_system_prompt()
+    small_eager = ContextBuilder(
+        source, WorkspaceMemory(), skills_loader=loader, context_window=16_384,
+    ).build_system_prompt()
+
+    assert "- factor-alpha:" in small_deferred
+    skill_line = next(line for line in small_deferred.splitlines() if "- factor-alpha:" in line)
+    rendered_desc = skill_line.split("- factor-alpha: ", 1)[1]
+    assert rendered_desc.endswith("…")
+    assert len(rendered_desc) <= limit + 1
+    assert long_desc not in small_deferred
+
+    # Larger context windows and eager registries keep full skill descriptions.
+    assert long_desc in large_deferred
+    assert long_desc in small_eager
+
+    # Full documentation via load_skill remains untouched.
+    assert "Full skill documentation remains intact." in loader.get_content("factor-alpha")
+
+
+def test_runtime_passes_resolved_small_window_to_deferred_prompt(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBE_TRADING_TOOL_LOADING", "lazy")
+    monkeypatch.setenv("VIBE_TRADING_CONTEXT_WINDOW", "16384")
+    monkeypatch.setattr(config_accessor, "_instance", None)
+
+    source = registry()
+    llm = SimpleNamespace(
+        model_name="offline",
+        stream_chat=Mock(return_value=LLMResponse(content="Done.")),
+    )
+    agent = AgentRuntime(source, llm, max_iterations=3)
+    agent.memory.run_dir = str(tmp_path)
+    result = agent.run("Say hello.")
+    assert result["status"] == "success"
+
+    sent_system = llm.stream_chat.call_args_list[0].args[0][0]["content"]
+    full_prompt = ContextBuilder(
+        DeferredToolRegistry(source), WorkspaceMemory(), context_window=128_000,
+    ).build_system_prompt()
+    assert len(sent_system) < len(full_prompt)
+    assert all(
+        f"- {skill.name}:" in sent_system
+        for skill in ContextBuilder(source, WorkspaceMemory()).skills_loader.skills
+    )

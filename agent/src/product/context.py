@@ -150,6 +150,9 @@ _MEMORY_SECTION = """
 """
 
 
+SMALL_CONTEXT_WINDOW_TOKENS = 16_384
+
+
 class ContextBuilder:
     """Build message context for AgentRuntime.
 
@@ -159,18 +162,21 @@ class ContextBuilder:
         skills_loader: Skill source, defaulting to the bundled and user skill loader.
         persistent_memory: Optional source for memory snapshots and relevant recalls.
         instruction_launch_dir: Optional CLI launch directory to search for instructions.
+        context_window: Optional resolved model context window in tokens.
     """
 
     def __init__(self, registry: ToolRegistry, memory: WorkspaceMemory,
                  skills_loader: Optional[SkillsLoader] = None,
                  persistent_memory: Optional[PersistentMemory] = None,
-                 instruction_launch_dir: Optional[Path] = None) -> None:
+                 instruction_launch_dir: Optional[Path] = None,
+                 context_window: Optional[int] = None) -> None:
         """Initialize ContextBuilder."""
         self.instruction_launch_dir = instruction_launch_dir
         self.registry = registry
         self.memory = memory
         self.skills_loader = skills_loader or SkillsLoader()
         self._persistent_memory = persistent_memory
+        self.context_window = context_window
 
     def build_system_prompt(self, user_message: str = "") -> str:
         """Build the stable prompt from skill summaries, static instructions and the memory snapshot.
@@ -195,9 +201,10 @@ class ContextBuilder:
         except Exception:  # noqa: BLE001
             routing = ""
 
-        from src.product.tool_loading import DeferredToolRegistry
+        from src.product.tool_loading import DeferredToolRegistry, loading_policy
 
         tool_discovery = "Available tools and their full argument contracts are supplied with this request's tool definitions."
+        max_skill_description_chars: Optional[int] = None
         if isinstance(self.registry, DeferredToolRegistry):
             tool_discovery = (
                 "The complete available-tool catalog follows. Only loaded tools have full schemas "
@@ -207,10 +214,14 @@ class ContextBuilder:
                 "No catalog entry is hidden by search or ranking.\n\n"
                 + self.registry.catalog()
             )
+            if self.context_window is not None and self.context_window <= SMALL_CONTEXT_WINDOW_TOKENS:
+                max_skill_description_chars = loading_policy()["catalog_description_chars"]
 
         return _SYSTEM_PROMPT.format(
             tool_descriptions=tool_discovery,
-            skill_descriptions=self.skills_loader.get_descriptions(),
+            skill_descriptions=self.skills_loader.get_descriptions(
+                max_description_chars=max_skill_description_chars,
+            ),
             memory_section=memory_section,
             user_instructions=build_instruction_block(self.instruction_launch_dir),
             strategy_discovery_routing=routing,
