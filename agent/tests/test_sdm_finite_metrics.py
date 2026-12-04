@@ -129,3 +129,53 @@ def test_tools_report_insufficient_data_without_changing_monitoring_state(
     assert scan["transitions_applied"] == 0
     assert store.get_artifact(artifact_id).status == ArtifactStatus.MONITORING
     assert list(store.get_decay_history(artifact_id)) == []
+
+
+def test_sharpe_ratio_guards_negative_baseline_and_overlapping_windows():
+    neg = [BenchResult(sharpe=v) for v in [-1.5] * 5 + [-0.5] * 5]
+    assert compute_decay_metrics(neg)["sharpe_ratio"] is None
+
+    overlapping = [BenchResult(sharpe=0.5)] + [BenchResult(sharpe=2.0) for _ in range(8)]
+    assert compute_decay_metrics(overlapping)["sharpe_ratio"] is None
+
+    disjoint = [BenchResult(sharpe=1.1)] * 5 + [BenchResult(sharpe=3.0)] * 5
+    assert compute_decay_metrics(disjoint)["sharpe_ratio"] == pytest.approx(1.1 / 3.0, abs=1e-4)
+
+
+def test_strategy_decay_judges_relative_sharpe_ratio():
+    from src.strategy_store.decay import DecayEvaluator
+    from src.strategy_store.models import DecaySignal
+
+    ev = DecayEvaluator()
+
+    # Steady 0.8 strategy must stay HEALTHY / ACTIVE (not WARNING -> MONITORING).
+    steady_hist = [BenchResult(sharpe=0.8) for _ in range(10)]
+    steady_m = compute_decay_metrics(steady_hist)
+    status, prior = ArtifactStatus.ACTIVE, []
+    for _ in range(3):
+        sig, new = ev.evaluate_and_transition(
+            status,
+            sharpe=steady_m["rolling_sharpe"],
+            sharpe_ratio=steady_m["sharpe_ratio"],
+            prior_signals=prior,
+        )
+        prior.append(sig)
+        status = new or status
+    assert prior[-1] == DecaySignal.HEALTHY
+    assert status == ArtifactStatus.ACTIVE
+
+    # Drop from 3.0 to 1.1 (-63%) must be flagged DECAYED and transition to MONITORING.
+    drop_hist = [BenchResult(sharpe=1.1)] * 5 + [BenchResult(sharpe=3.0)] * 5
+    drop_m = compute_decay_metrics(drop_hist)
+    status, prior = ArtifactStatus.ACTIVE, []
+    for _ in range(3):
+        sig, new = ev.evaluate_and_transition(
+            status,
+            sharpe=drop_m["rolling_sharpe"],
+            sharpe_ratio=drop_m["sharpe_ratio"],
+            prior_signals=prior,
+        )
+        prior.append(sig)
+        status = new or status
+    assert prior[-1] == DecaySignal.DECAYED
+    assert status == ArtifactStatus.MONITORING

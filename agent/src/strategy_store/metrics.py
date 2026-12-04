@@ -10,7 +10,13 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
-_DECAY_INPUT_KEYS = ("ic_ratio", "rolling_ir", "ic_positive_ratio", "rolling_sharpe")
+_DECAY_INPUT_KEYS = (
+    "ic_ratio",
+    "rolling_ir",
+    "ic_positive_ratio",
+    "rolling_sharpe",
+    "sharpe_ratio",
+)
 
 #: Bench types that measure an artifact over time. ``manual`` rows record
 #: ad-hoc reruns and are kept out of decay so they cannot shift the baseline.
@@ -32,14 +38,16 @@ def compute_decay_metrics(
     """Compute baseline and rolling metrics from bench history.
 
     For factor artifacts: uses ``ic_mean`` to compute baseline/rolling IC metrics.
-    For strategy artifacts: uses ``sharpe`` to compute rolling Sharpe.
+    For strategy artifacts: uses ``sharpe`` to compute baseline/rolling Sharpe and
+    ``sharpe_ratio`` (rolling / baseline once windows are disjoint and baseline > 0).
 
     ``bench_history`` is expected to be newest-first (as returned by the store);
     it is reversed internally to chronological order before computation.
 
     Returns:
         Dict with keys: ``baseline_ic_mean``, ``rolling_ic_mean``, ``ic_ratio``,
-        ``rolling_ir``, ``ic_positive_ratio``, ``rolling_sharpe``, ``baseline_sharpe``.
+        ``rolling_ir``, ``ic_positive_ratio``, ``rolling_sharpe``, ``baseline_sharpe``,
+        ``sharpe_ratio``.
         Values are ``None`` when insufficient data (< 3 finite entries).
         NaN and infinities are treated as missing observations, like ``None``.
     """
@@ -51,6 +59,7 @@ def compute_decay_metrics(
         "ic_positive_ratio": None,
         "rolling_sharpe": None,
         "baseline_sharpe": None,
+        "sharpe_ratio": None,
     }
 
     chronological = list(reversed(bench_history))
@@ -99,11 +108,16 @@ def compute_decay_metrics(
         result["ic_positive_ratio"] = round(positive_count / len(ic_values), 4)
 
     if has_sharpe:
-        result["baseline_sharpe"] = round(
-            sum(sharpe_values[:5]) / len(sharpe_values[:5]), 6
-        )
-        result["rolling_sharpe"] = round(
-            sum(sharpe_values[-5:]) / len(sharpe_values[-5:]), 6
-        )
+        baseline_sharpes = sharpe_values[:5]
+        rolling_sharpes = sharpe_values[-5:]
+
+        baseline_sharpe_mean = sum(baseline_sharpes) / len(baseline_sharpes)
+        rolling_sharpe_mean = sum(rolling_sharpes) / len(rolling_sharpes)
+
+        result["baseline_sharpe"] = round(baseline_sharpe_mean, 6)
+        result["rolling_sharpe"] = round(rolling_sharpe_mean, 6)
+
+        if baseline_sharpe_mean > 0 and len(sharpe_values) >= len(baseline_sharpes) + len(rolling_sharpes):
+            result["sharpe_ratio"] = round(rolling_sharpe_mean / baseline_sharpe_mean, 4)
 
     return result

@@ -257,6 +257,7 @@ class SdmStatusTool(BaseTool):
             ir=metrics["rolling_ir"],
             ic_positive_ratio=metrics["ic_positive_ratio"],
             sharpe=metrics["rolling_sharpe"],
+            sharpe_ratio=metrics["sharpe_ratio"],
         )
 
         # Get prior decay signals from history
