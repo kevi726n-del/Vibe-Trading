@@ -126,6 +126,27 @@ class WorkspaceWrites:
             return {path: snapshot[path] for path, latest in self._latest.items()
                     if latest == [index] and path in snapshot}
 
+    def written_paths(self) -> set[str]:
+        """Return workspace-relative paths actually written by this node's calls.
+
+        Pre-existing untouched files are excluded because they have no recorded
+        writer call and no legacy write entry.
+        """
+        with self._lock:
+            snapshot = self._snapshot or {}
+            written: set[str] = set()
+            for path in snapshot:
+                if path in self._legacy:
+                    written.add(path)
+                    continue
+                writers = self._writers.get(path)
+                if writers and any(
+                    0 <= idx < len(self._calls) and self._calls[idx].get("outcome") == "ok"
+                    for idx in writers
+                ):
+                    written.add(path)
+            return written
+
     def seal(self) -> None:
         """Freeze the attempt, treating every active window's outcome as unknown."""
         cutoff = time.monotonic_ns()

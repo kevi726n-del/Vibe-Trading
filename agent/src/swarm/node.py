@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from dataclasses import replace
@@ -273,6 +274,34 @@ def _delivery_error(summary: str) -> str | None:
     if _looks_like_tool_call_syntax(text):
         return "unparsed tool-call markup (provider did not parse tool calls)"
     return None
+
+
+_PRIVATE_NODE_RECORDS = frozenset({
+    "req.json",
+    "state.json",
+    "llm_usage.json",
+    "run_manifest.json",
+    "artifacts/identity_evidence.json",
+})
+
+_FILE_DELIVERABLE_RE = re.compile(
+    r"(?:"
+    r"\b(?:deliver|write|create|save|produce|generate|output)\b"
+    r"(?:\s+(?:it|this|the\s+\w+))?"
+    r"(?:\s+(?:to|into|as))?"
+    r"\s+(?:a|an|one|the)?\s*(?:new\s+)?"
+    r"(?:(?:markdown|md|json|csv|txt|text|yaml|yml|html|python|py|report|output|summary)\s+){0,2}"
+    r"file\b"
+    r"|"
+    r"(?:创建|写入|保存|生成|输出|交付)[^\n。！？!?]{0,16}文件"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _requires_file_deliverable(prompt: str) -> bool:
+    """Return True when the task prompt explicitly requires writing/delivering a file."""
+    return bool(_FILE_DELIVERABLE_RE.search(prompt or ""))
 
 
 def _resolve_summary(artifact_dir: Path, fallback: str) -> str:
@@ -736,7 +765,7 @@ def partial_summary(run_dir: Path, agent_id: str, task_id: str) -> str:
         return ""
 
 
-def _node_result(result, stop, model, items, workspace, emit, *, resumed):
+def _node_result(result, stop, model, items, workspace, emit, *, resumed, prompt="", writes=None):
     iterations = result["iterations"]
     summary = result.get("content") or model.partial or model.last_content
     error = result.get("reason")
@@ -761,6 +790,12 @@ def _node_result(result, stop, model, items, workspace, emit, *, resumed):
         if error is None and result.get("degraded"):
             # The turn released an answer but named what it left undone.
             error = result.get("reason") or "delivery was degraded"
+        if error is None and _requires_file_deliverable(prompt) and writes is not None:
+            written_deliverables = [
+                path for path in writes.written_paths() if path not in _PRIVATE_NODE_RECORDS
+            ]
+            if not written_deliverables:
+                error = "task required writing a file deliverable, but no file was written"
         status = "incomplete" if error else "completed"
         emit(f"worker_{status}", {"iterations": iterations, **({"reason": error} if error else {})})
     elif result.get("stop_reason") == "node_context_limit":
@@ -976,6 +1011,7 @@ def run_node(
         return WorkerResult(status="failed", summary="", error=UNKNOWN_TOOL_OUTCOME, **model.usage_fields())
     status, summary, iterations, error = _node_result(
         result, stop, model, items, workspace, emit, resumed=bool(resumed),
+        prompt=prompt, writes=writes,
     )
     return WorkerResult(status=status, summary=summary, iterations=iterations, error=error,
                         artifact_paths=collect_node_artifacts(run_dir, workspace),

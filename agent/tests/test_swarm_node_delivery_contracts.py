@@ -123,3 +123,80 @@ def test_resumed_node_receives_upstream_data_once(tmp_path, monkeypatch):
     assert sum(m.get("content", "").count("UNIQUE_UPSTREAM_RESULT") for m in request) == 1
     assert request[1]["role"] == "user" and "UNIQUE_UPSTREAM_RESULT" in request[1]["content"]
     assert request[2] == {"role": "user", "content": "Integrate the risk review."}
+
+
+def test_unnamed_file_deliverable_without_write_is_incomplete_even_with_seeded_files(tmp_path, monkeypatch):
+    from src.swarm.artifacts import agent_artifact_dir
+
+    workspace = agent_artifact_dir(tmp_path, "pm", "decision")
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "source.txt").write_text("seeded input evidence\n", encoding="utf-8")
+
+    answer = "I reviewed source.txt and here is my prose summary instead of writing a file."
+    result = _run(
+        tmp_path, monkeypatch, _Answer(answer),
+        prompt="Read source.txt and deliver a new Markdown file before returning.",
+    )
+    assert result.status == "incomplete", result
+    assert "file" in (result.error or "").lower()
+    assert result.summary == answer
+
+
+def test_unnamed_file_deliverable_with_write_completes(tmp_path, monkeypatch):
+    from src.kernel.contracts import ToolCallRequest
+    from src.swarm.artifacts import agent_artifact_dir
+
+    monkeypatch.setenv("VIBE_TRADING_ALLOWED_RUN_ROOTS", str(tmp_path))
+    workspace = agent_artifact_dir(tmp_path, "pm", "decision")
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "source.txt").write_text("seeded input evidence\n", encoding="utf-8")
+
+    class _WriteThenAnswer:
+        def __init__(self):
+            self.wrote = False
+
+        def stream_chat(self, messages, **kwargs):
+            if not self.wrote:
+                self.wrote = True
+                return LLMResponse(
+                    tool_calls=[ToolCallRequest(
+                        id="write-1",
+                        name="write_file",
+                        arguments={"path": "deliverable.md", "content": "# Deliverable\nCompleted from source.txt.\n"},
+                    )],
+                    finish_reason="tool_calls",
+                )
+            return LLMResponse(
+                content="Wrote deliverable.md summarizing source.txt with all requested sections.",
+                finish_reason="stop",
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(node, "ChatLLM", lambda **kw: _WriteThenAnswer())
+    result = node.run_node(
+        SwarmAgentSpec(id="pm", role="PM", system_prompt="Deliver the requested file.", tools=["write_file"]),
+        SwarmTask(
+            id="decision",
+            agent_id="pm",
+            prompt_template="Read source.txt and deliver a new Markdown file before returning.",
+        ),
+        {}, {}, tmp_path, policy=_policy(),
+    )
+    assert result.status == "completed", result
+    assert result.error is None
+    assert (workspace / "deliverable.md").is_file()
+
+
+def test_prose_only_task_with_seeded_files_stays_completed(tmp_path, monkeypatch):
+    from src.swarm.artifacts import agent_artifact_dir
+
+    workspace = agent_artifact_dir(tmp_path, "pm", "decision")
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "source.txt").write_text("seeded input evidence\n", encoding="utf-8")
+
+    answer = "Summary of source.txt: seeded input evidence is present and verified."
+    result = _run(tmp_path, monkeypatch, _Answer(answer), prompt="Summarize source.txt.")
+    assert result.status == "completed", result
+    assert result.error is None
